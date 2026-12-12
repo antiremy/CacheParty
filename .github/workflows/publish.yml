@@ -127,6 +127,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          # The runner image caches an older patch release; get the newest one,
+          # which carries the standard library security fixes.
+          check-latest: true
 
       # Same flags as the Dockerfile, so the binaries match the image's.
       - name: Build binaries
