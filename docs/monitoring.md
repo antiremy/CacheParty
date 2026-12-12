@@ -42,14 +42,19 @@ internet access keeps Steam IDs bare:
 - **Epic** keeps its build names. Most are internal IDs, and Epic only
   names them for a signed-in account.
 - **Steam** depots are named from
-  [lancache-pics](https://github.com/regix1/lancache-pics), a map of each
+  [lancache-pics](https://github.com/antiremy/lancache-pics), a map of each
   depot to the game that owns it, built from Steam's own metadata. CacheParty
-  downloads it from GitHub (about 60 MB, through `UPSTREAM_DNS`, not limited
+  downloads it from GitHub (about 200 MB, through `UPSTREAM_DNS`, not limited
   by `UPSTREAM_RATE_LIMIT`, so it never slows game downloads), checks its
   SHA-256, and checks for a new release once a day. It keeps a small copy
-  (about 2 MB) in `GAME_NAMES_FILE`, so a restart does not download it again.
-  The map is read a depot at a time and takes about 3 MB of memory once
-  loaded.
+  (about 9 MB) in `GAME_NAMES_FILE`, so a restart does not download it again.
+  The map is read a depot at a time and takes about 15 MB of memory once
+  loaded. A new release that names more than 20% fewer depots than the
+  loaded map is refused and logged, since a map cut short would leave most
+  games nameless. The fork is used because the original
+  [regix1/lancache-pics](https://github.com/regix1/lancache-pics) has
+  published maps missing about two thirds of Steam's depots since
+  October 2026.
 
 With `GROUP_STEAM_DEPOTS` on (the default), the depots of one Steam game
 become one row. Its traffic is the sum of its depots, and it links to the game
