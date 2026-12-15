@@ -25,7 +25,7 @@ deliberately behaves differently, and what it does not do yet.
 - CacheParty cannot read nginx's on-disk cache, so switching starts from an empty
   cache.
 - `GAME_NAMES` is on by default, so the dashboard downloads the Steam name map
-  (about 60 MB) from GitHub on first start. Set `GAME_NAMES=false` to stop it.
+  (about 200 MB) from GitHub on first start. Set `GAME_NAMES=false` to stop it.
 - When ambiguous, behavior is chosen for cache correctness (never serve wrong
   bytes).
 

@@ -139,6 +139,34 @@ func TestNamesUpdateRejectsBadMaps(t *testing.T) {
 	}
 }
 
+func TestNamesUpdateKeepsMapWhenNewOneShrinks(t *testing.T) {
+	srv, downloads := steamServer(t, "v2", testSteamMap, "")
+	n := newNames(srv.Client(), "", quietLog())
+	old := &steamNames{Release: "v1", Depots: map[uint32]uint32{}, Apps: map[uint32]string{10: "Old Game"}}
+	for d := range uint32(10) {
+		old.Depots[100+d] = 10
+	}
+	n.set(old)
+	for range 2 {
+		if err := n.update(context.Background()); err == nil {
+			t.Fatal("a map with far fewer depots replaced the loaded one")
+		}
+	}
+	if downloads.Load() != 1 {
+		t.Fatalf("refused release downloaded %d times", downloads.Load())
+	}
+	if name, _ := n.lookup("steam", app{"depot", "105"}); name != "Old Game" || n.release() != "v1" {
+		t.Fatalf("loaded map lost: %q, release %q", name, n.release())
+	}
+
+	srv, _ = steamServer(t, "v3", testSteamMap, "")
+	n.client = srv.Client()
+	n.set(&steamNames{Release: "v1", Depots: map[uint32]uint32{1: 1, 2: 1, 3: 1}, Apps: map[uint32]string{1: "x"}})
+	if err := n.update(context.Background()); err != nil {
+		t.Fatalf("a map as big as the loaded one was refused: %v", err)
+	}
+}
+
 func TestNamesRunFollowsSetting(t *testing.T) {
 	srv, downloads := steamServer(t, "v1", testSteamMap, "")
 	n := newNames(srv.Client(), "", quietLog())

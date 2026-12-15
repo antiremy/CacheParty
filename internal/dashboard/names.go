@@ -23,20 +23,25 @@ import (
 // Game names put a name next to the IDs in download URLs (GAME_NAMES).
 // Blizzard product codes are listed below. Steam depots are looked up in
 // lancache-pics, a depot-to-game map built from Steam's own metadata and
-// published as a GitHub release. It is downloaded while GAME_NAMES is on,
+// published as a GitHub release. CacheParty reads antiremy's fork, which
+// refuses to publish a map cut short by Steam. It is downloaded while GAME_NAMES is on,
 // checked for a new release once a day and kept in GAME_NAMES_FILE, so a
 // restart does not download it again. Names are for display only: traffic
 // totals, cache tags and purges keep using the IDs.
 
 // steamRelease is a variable so tests can point it at a local server.
-var steamRelease = "https://api.github.com/repos/regix1/lancache-pics/releases/latest"
+var steamRelease = "https://api.github.com/repos/antiremy/lancache-pics/releases/latest"
 
 const (
 	steamAsset      = "pics_depot_mappings.json"
 	steamCheckEvery = 24 * time.Hour
 	steamRetryAfter = time.Hour
-	maxSteamMap     = 1 << 30 // bytes; the map was 62 MB in November 2026
+	maxSteamMap     = 1 << 30 // bytes; a whole map was 196 MB in October 2026
 	maxNameLen      = 200
+
+	// A new map may have at most this share fewer depots than the loaded
+	// one. A bigger drop means the map was cut short, so the loaded one stays.
+	maxDepotDrop = 0.2
 )
 
 // minSteamDepots rejects a map too small to be a whole one, such as an
@@ -88,8 +93,9 @@ type names struct {
 	log    *slog.Logger
 	wake   chan struct{}
 
-	mu    sync.RWMutex
-	steam *steamNames // nil until loaded or downloaded
+	mu       sync.RWMutex
+	steam    *steamNames // nil until loaded or downloaded
+	rejected string      // release refused for naming too few depots
 }
 
 func newNames(client *http.Client, file string, log *slog.Logger) *names {
@@ -206,6 +212,21 @@ func (n *names) release() string {
 	return n.steam.Release
 }
 
+func (n *names) depotCount() int {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	if n.steam == nil {
+		return 0
+	}
+	return len(n.steam.Depots)
+}
+
+// shrunk reports whether a map of depots depots is too small to replace the
+// loaded one.
+func (n *names) shrunk(depots int) bool {
+	return float64(depots) < float64(n.depotCount())*(1-maxDepotDrop)
+}
+
 // load reads the map saved by an earlier run, if there is one.
 func (n *names) load() {
 	if n.file == "" {
@@ -252,6 +273,9 @@ func (n *names) update(ctx context.Context) error {
 	if rel.Tag != "" && rel.Tag == n.release() {
 		return nil
 	}
+	if rel.Tag != "" && rel.Tag == n.rejected {
+		return fmt.Errorf("release %s names too few depots", rel.Tag)
+	}
 	i := slices.IndexFunc(rel.Assets, func(a releaseAsset) bool { return a.Name == steamAsset })
 	if i < 0 {
 		return fmt.Errorf("release %s has no %s", rel.Tag, steamAsset)
@@ -281,6 +305,10 @@ func (n *names) update(ctx context.Context) error {
 	}
 	if len(s.Depots) < minSteamDepots {
 		return fmt.Errorf("%s names only %d depots", steamAsset, len(s.Depots))
+	}
+	if n.shrunk(len(s.Depots)) {
+		n.rejected = rel.Tag
+		return fmt.Errorf("release %s names %d depots, down from %d; keeping the loaded map", rel.Tag, len(s.Depots), n.depotCount())
 	}
 	s.Release = rel.Tag
 	n.set(s)

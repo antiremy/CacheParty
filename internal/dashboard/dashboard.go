@@ -487,7 +487,7 @@ var settingInfo = []struct{ Key, Label, Help string }{
 	{"CACHE_MAX_AGE", "Maximum age", "Chunks not read for this long are evicted, e.g. 90d, 12w, 1y."},
 	{"CACHE_MAX_PREFETCHES", "Read-ahead fetches", "Chunk fetches allowed to run ahead of clients, across all clients. 0 disables read-ahead."},
 	{"UPSTREAM_RATE_LIMIT", "Download speed limit", "Combined cap on downloads from the internet: cache misses, bypassed requests and HTTPS passthrough. Bits per second with k, m or g, e.g. 500m. Cache hits are not limited. 0 removes the limit."},
-	{"GAME_NAMES", "Game names", "true shows game names next to download IDs. Steam names come from lancache-pics, a depot map of about 60 MB downloaded from GitHub and checked for updates once a day."},
+	{"GAME_NAMES", "Game names", "true shows game names next to download IDs. Steam names come from lancache-pics, a depot map of about 200 MB downloaded from GitHub and checked for updates once a day."},
 	{"GROUP_STEAM_DEPOTS", "Group Steam depots", "true shows the depots of one Steam game as one row, with each depot listed under it. Needs game names on."},
 	{"GAME_PICTURES", "Game pictures", "true shows Steam's picture of each Steam game. Each browser viewing the dashboard loads them from Steam's servers, so Valve sees which games were downloaded here. Needs game names on."},
 	{"BYPASS_DOMAINS", "Bypassed domains", "Comma-separated domains whose traffic skips the cache and goes straight to the origin, e.g. example.com, *.cdn.example.net. example.com also covers its subdomains; *.example.com covers subdomains only. Empty bypasses nothing."},
