@@ -21,9 +21,11 @@ import (
 const testSteamMap = `{
   "metadata": {"lastUpdated": "2026-11-18T13:00:00Z"},
   "depotMappings": {
-    "214491": {"ownerId": 214490, "appIds": [214490], "appNames": ["Alien: Isolation"], "appTypes": ["game"]},
+    "214491": {"ownerId": 214490, "appIds": [214490], "appNames": ["Alien: Isolation"], "appTypes": ["game"],
+      "appHeaderImages": ["https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/214490/53102adf431b15696af222c482939ba449c7169e/header.jpg"]},
     "214492": {"ownerId": 214490, "appIds": [214490], "appNames": ["Alien: Isolation"]},
-    "228988": {"ownerId": 228980, "appIds": [228980, 730], "appNames": ["Steamworks Common Redistributables", "Counter-Strike"]},
+    "228988": {"ownerId": 228980, "appIds": [228980, 730], "appNames": ["Steamworks Common Redistributables", "Counter-Strike"],
+      "appHeaderImages": ["https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/228980/header.jpg"]},
     "300": {"ownerId": 1, "appIds": [2], "appNames": ["Not the owner"]},
     "301": {"ownerId": 3, "appIds": [3], "appNames": ["  "]},
     "abc": {"ownerId": 4, "appIds": [4], "appNames": ["Bad depot"]}
@@ -59,6 +61,28 @@ func TestParseSteamMap(t *testing.T) {
 	}
 	if _, err := parseSteamMap(strings.NewReader(`{"depotMappings": {"1": `)); err == nil {
 		t.Fatal("a truncated map was accepted")
+	}
+	if len(s.Pictures) != 1 || s.Pictures[214490] != "53102adf431b15696af222c482939ba449c7169e/header.jpg" {
+		t.Fatalf("pictures = %v", s.Pictures)
+	}
+}
+
+func TestPicturePath(t *testing.T) {
+	const hash = "53102adf431b15696af222c482939ba449c7169e"
+	for _, c := range []struct {
+		url  string
+		want string
+	}{
+		{"https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/10/" + hash + "/header.jpg", hash + "/header.jpg"},
+		{"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/10/" + hash + "/header_russian.jpg", hash + "/header_russian.jpg"},
+		{"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/10/header.jpg", ""},
+		{"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/11/" + hash + "/header.jpg", ""},
+		{"https://evil.example/store_item_assets/steam/apps/10/" + hash + "/header.jpg", ""},
+		{"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/10/" + hash + "/../x.jpg", ""},
+	} {
+		if got := picturePath(c.url, 10); got != c.want {
+			t.Errorf("picturePath(%q) = %q, want %q", c.url, got, c.want)
+		}
 	}
 }
 
@@ -282,9 +306,19 @@ func TestServeAppsGameNames(t *testing.T) {
 		t.Fatalf("blizzard rows = %+v", b)
 	}
 
-	d.current.Store(&config.Config{GameNames: true, GamePictures: true})
+	if got[0].Picture != "" {
+		t.Fatalf("picture with pictures off: %+v", got[0])
+	}
+
+	d.current.Store(&config.Config{GameNames: true, GamePictures: true, GroupSteamDepots: true})
 	if !reply("steam").Pictures || reply("blizzard").Pictures {
 		t.Fatal("pictures should be on for Steam only")
+	}
+	const base = steamPictures + "/store_item_assets/steam/apps/"
+	pics := apps("steam")
+	if pics[0].Picture != base+"214490/53102adf431b15696af222c482939ba449c7169e/header.jpg" ||
+		pics[1].Picture != base+"228980/header.jpg" || pics[2].Picture != "" || pics[0].Depots[0].Picture != "" {
+		t.Fatalf("pictures = %q %q %q %q", pics[0].Picture, pics[1].Picture, pics[2].Picture, pics[0].Depots[0].Picture)
 	}
 	d.current.Store(&config.Config{GamePictures: true})
 	if reply("steam").Pictures {
