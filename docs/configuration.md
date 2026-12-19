@@ -60,7 +60,8 @@ If the container has a memory limit, set `GOMEMLIMIT` a little below it (for
 example `GOMEMLIMIT=900MiB` for a 1 GiB limit) so the Go runtime collects
 garbage before the limit is reached rather than being killed.
 
-The chunk index is also held in memory, at 75–110 bytes per chunk (see
+The chunk index is also held in memory, at 55–85 bytes per chunk (about 85 MB per TB of
+cache with the default 1 MiB slices) (see
 [Storage and eviction](how-it-works.md#storage-and-eviction)).
 
 ## Log rotation

@@ -58,6 +58,7 @@ func (s *FileStore) Scrub(ctx context.Context, opt ScrubOptions) (ScrubResult, e
 	defer s.scrubMu.Unlock()
 	gen := s.scrubGen.Add(1)
 	began := time.Now()
+	indexBegan := s.now().UnixNano()
 	logged := 0
 
 	top, err := os.ReadDir(s.root)
@@ -95,11 +96,11 @@ func (s *FileStore) Scrub(ctx context.Context, opt ScrubOptions) (ScrubResult, e
 	// the walk began are skipped: their file may not have existed when its
 	// directory was listed.
 	s.Iterate(func(k Key, info Info) bool {
-		if info.LastAccess >= began.UnixNano() {
+		if info.LastAccess >= indexBegan {
 			return true
 		}
 		e, ok := s.lookup(k)
-		if !ok || e.seen == gen || (!opt.DryRun && !s.forget(k, e.id)) {
+		if !ok || e.seen == uint16(gen) || (!opt.DryRun && !s.forget(k, e.id)) {
 			return true
 		}
 		res.Missing++
@@ -131,7 +132,7 @@ func (s *FileStore) scrubFile(path string, d fs.DirEntry, gen uint32, began time
 	if indexed {
 		// A re-commit renames a whole file over this one, and a chunk's
 		// size never changes, so a mismatch is never a write in progress.
-		if info.Size() == e.size {
+		if info.Size() == int64(e.size) {
 			return
 		}
 		if !opt.DryRun && !s.drop(k, e.id) {
@@ -169,7 +170,7 @@ func (s *FileStore) markSeen(k Key, gen uint32) (entry, bool) {
 	defer sh.mu.Unlock()
 	e, ok := sh.m[k]
 	if ok {
-		e.seen = gen
+		e.seen = uint16(gen)
 		sh.m[k] = e
 	}
 	return e, ok

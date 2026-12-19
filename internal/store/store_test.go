@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,7 +20,12 @@ import (
 
 func open(t *testing.T, dir string) *FileStore {
 	t.Helper()
-	s, err := Open(dir, Options{FlushInterval: time.Hour, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	return openClock(t, dir, nil)
+}
+
+func openClock(t *testing.T, dir string, now func() time.Time) *FileStore {
+	t.Helper()
+	s, err := Open(dir, Options{FlushInterval: time.Hour, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,8 +401,8 @@ func TestIndexHoldsNoPointers(t *testing.T) {
 	if !noPointers(m.Key()) || !noPointers(m.Elem()) {
 		t.Errorf("%v holds pointers", m)
 	}
-	if size := reflect.TypeOf(entry{}).Size(); size > 32 {
-		t.Errorf("entry is %d bytes, want <= 32", size)
+	if size := reflect.TypeOf(entry{}).Size(); size > 16 {
+		t.Errorf("entry is %d bytes, want <= 16", size)
 	}
 }
 
@@ -618,5 +624,27 @@ func TestObjectRecordCompatibility(t *testing.T) {
 	}
 	if _, ok := decodeObject(rec[:len(rec)-1], nil); ok {
 		t.Error("truncated App accepted")
+	}
+}
+
+func TestPackAccessRoundsUpAndClamps(t *testing.T) {
+	ns := int64(accessEpoch+100)*1e9 + 1
+	if got := (entry{access: packAccess(ns)}).lastAccess(); got < ns || got-ns >= 1e9 {
+		t.Errorf("packAccess(%d) unpacks to %d, want within a second at or after", ns, got)
+	}
+	if got := packAccess(0); got != 0 {
+		t.Errorf("packAccess(0) = %d, want 0", got)
+	}
+	if got := packAccess(math.MaxInt64); got != math.MaxUint32 {
+		t.Errorf("packAccess(max) = %d, want %d", got, uint32(math.MaxUint32))
+	}
+}
+
+func TestCommitRejectsChunkOver4GiB(t *testing.T) {
+	s := open(t, t.TempDir())
+	defer s.Close()
+	k := ChunkKey(ObjectKey("a", "/b"), 10, 0)
+	if err := s.Commit(k, math.MaxUint32+1, strings.NewReader("")); err == nil {
+		t.Error("Commit accepted a chunk over 4 GiB")
 	}
 }

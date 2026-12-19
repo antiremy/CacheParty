@@ -12,7 +12,8 @@ import (
 
 func TestScrubRemovesOrphansAndForgetsMissingFiles(t *testing.T) {
 	dir := t.TempDir()
-	s := open(t, dir)
+	clock := time.Now()
+	s := openClock(t, dir, func() time.Time { return clock })
 	defer s.Close()
 
 	keep := ChunkKey(ObjectKey("id", "/keep"), 100, 0)
@@ -36,7 +37,7 @@ func TestScrubRemovesOrphansAndForgetsMissingFiles(t *testing.T) {
 	// Make everything look old, so the age guard does not hide it.
 	old := time.Now().Add(-3 * time.Hour)
 	os.Chtimes(orphan, old, old)
-	time.Sleep(5 * time.Millisecond)
+	clock = clock.Add(time.Minute)
 
 	res, err := s.Scrub(context.Background(), ScrubOptions{MinAge: time.Hour})
 	if err != nil {
@@ -117,7 +118,8 @@ func TestIterateObjects(t *testing.T) {
 // indexed chunk with no file, and one whose file is too short.
 func brokenStore(t *testing.T) (s *FileStore, orphan string, gone, short, keep Key) {
 	t.Helper()
-	s = open(t, t.TempDir())
+	clock := time.Now()
+	s = openClock(t, t.TempDir(), func() time.Time { return clock })
 	t.Cleanup(func() { s.Close() })
 	gone = ChunkKey(ObjectKey("id", "/gone"), 100, 0)
 	short = ChunkKey(ObjectKey("id", "/short"), 100, 0)
@@ -134,7 +136,7 @@ func brokenStore(t *testing.T) (s *FileStore, orphan string, gone, short, keep K
 	os.WriteFile(orphan, make([]byte, 25), 0o644)
 	old := time.Now().Add(-3 * time.Hour)
 	os.Chtimes(orphan, old, old)
-	time.Sleep(5 * time.Millisecond)
+	clock = clock.Add(time.Minute)
 	return s, orphan, gone, short, keep
 }
 

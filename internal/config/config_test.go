@@ -141,6 +141,7 @@ func TestLoadOverridesAndErrors(t *testing.T) {
 		{"NGINX_LOG_FORMAT": "xml"},
 		{"CACHE_DISK_SIZE": "lots"},
 		{"CACHE_SLICE_SIZE": "0"},
+		{"CACHE_SLICE_SIZE": "4g"},
 		{"CACHE_MAX_AGE": "forever"},
 		{"CACHE_MAX_PREFETCHES": "-1"},
 		{"CACHE_MAX_PREFETCHES": "many"},

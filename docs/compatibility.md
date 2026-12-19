@@ -26,6 +26,8 @@ deliberately behaves differently, and what it does not do yet.
   cache.
 - `GAME_NAMES` is on by default, so the dashboard downloads the Steam name map
   (about 200 MB) from GitHub on first start. Set `GAME_NAMES=false` to stop it.
+- `CACHE_SLICE_SIZE` must be under 4 GiB; larger values are refused at
+  startup so each chunk's index entry stays small.
 - When ambiguous, behavior is chosen for cache correctness (never serve wrong
   bytes).
 
