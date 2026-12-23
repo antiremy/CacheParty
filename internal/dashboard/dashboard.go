@@ -351,6 +351,8 @@ type appJSON struct {
 	// the app ID of the game that owns it.
 	Name string `json:"name,omitempty"`
 	Game string `json:"game,omitempty"`
+	// Picture is the address of Steam's picture of the game (GAME_PICTURES).
+	Picture string `json:"picture,omitempty"`
 	// Depots holds the depots of a "game" row (GROUP_STEAM_DEPOTS).
 	Depots []appJSON `json:"depots,omitempty"`
 }
@@ -387,6 +389,9 @@ func (d *Dashboard) serveApps(w http.ResponseWriter, r *http.Request) {
 		out.Apps = groupByGame(out.Apps)
 	}
 	out.Pictures = cfg.GameNames && cfg.GamePictures && name == "steam"
+	if out.Pictures {
+		d.addPictures(out.Apps)
+	}
 	sortApps(out.Apps)
 	writeJSON(w, http.StatusOK, out)
 }
@@ -402,6 +407,20 @@ func sortApps(l []appJSON) {
 		}
 		return a.ID < b.ID
 	})
+}
+
+// addPictures sets the picture of each game row and of each depot row whose
+// game is known.
+func (d *Dashboard) addPictures(apps []appJSON) {
+	for i := range apps {
+		game := apps[i].Game
+		if apps[i].Kind == "game" {
+			game = apps[i].ID
+		}
+		if game != "" {
+			apps[i].Picture = d.names.picture(game)
+		}
+	}
 }
 
 // groupByGame folds the depots of each Steam game into one "game" row that
