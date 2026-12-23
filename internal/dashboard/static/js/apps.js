@@ -22,6 +22,7 @@ export function selectService(name, focus = true) {
 
 let lastApps = null; // the newest reply, redrawn when a game is opened
 const openGames = new Set(); // Steam games whose depots are shown
+let covers = new Map(); // row kind and ID to its picture, kept across redraws so it does not flash
 
 function renderApps(data) {
   if (data.service !== state.service) return; // a reply for an earlier selection
@@ -41,11 +42,11 @@ function renderApps(data) {
   // grouped game removes all of its depots at once.
   const purgeable = (a) => state.settings && state.settings.editable && a.kind !== "other" && data.service !== "other";
   $("apps-actions").hidden = !data.apps.some((a) => purgeable(a) || (a.depots || []).some(purgeable));
-  const row = (a, sub) => {
+  const row = (a, sub, shown) => {
     const tr = document.createElement("tr");
     if (sub) tr.className = "sub";
     const td = cell(tr, "");
-    if (data.pictures && !sub) picture(td, a);
+    if (data.pictures && !sub) picture(td, a, shown);
     appName(td, a, sub);
     if (!kind && a.kind !== "other") {
       const badge = document.createElement("span");
@@ -67,9 +68,11 @@ function renderApps(data) {
     }
     body.appendChild(tr);
   };
+  const shown = covers;
+  covers = new Map();
   for (const a of data.apps) {
-    row(a, false);
-    if (a.depots && openGames.has(a.id)) a.depots.forEach((d) => row(d, true));
+    row(a, false, shown);
+    if (a.depots && openGames.has(a.id)) a.depots.forEach((d) => row(d, true, shown));
   }
 }
 
@@ -93,19 +96,23 @@ function appName(td, a, sub) {
 
 // picture adds Steam's picture of a's game (GAME_PICTURES), or an empty
 // space of the same size so names line up. The viewer's browser loads it
-// from Steam.
-function picture(td, a) {
-  const id = a.kind === "game" ? a.id : a.game;
-  if (!id) {
+// from Steam. A picture already on screen is moved, not made again.
+function picture(td, a, shown) {
+  if (!a.picture) {
     const space = document.createElement("span");
     space.className = "cover";
     td.appendChild(space);
     return;
   }
-  const img = document.createElement("img");
-  img.className = "cover"; img.alt = ""; img.loading = "lazy";
-  img.src = `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${encodeURIComponent(id)}/header.jpg`;
-  img.addEventListener("error", () => { img.style.visibility = "hidden"; });
+  const key = `${a.kind}:${a.id}`;
+  let img = shown.get(key);
+  if (!img || img.src !== a.picture) {
+    img = document.createElement("img");
+    img.className = "cover"; img.alt = ""; img.loading = "lazy";
+    img.src = a.picture;
+    img.addEventListener("error", () => { img.style.visibility = "hidden"; });
+  }
+  covers.set(key, img);
   td.appendChild(img);
 }
 

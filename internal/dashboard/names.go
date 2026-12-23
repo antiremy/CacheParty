@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -84,6 +85,9 @@ type steamNames struct {
 	Release string            `json:"release"` // lancache-pics release tag
 	Depots  map[uint32]uint32 `json:"depots"`  // depot to the app that owns it
 	Apps    map[uint32]string `json:"apps"`    // app to its name
+	// Pictures maps an app to its picture's path under its Steam folder,
+	// for games whose picture sits in a hash folder.
+	Pictures map[uint32]string `json:"pictures,omitempty"`
 }
 
 // names looks up game names and keeps the Steam map current.
@@ -125,6 +129,36 @@ func (n *names) lookup(service string, a app) (name, game string) {
 		return n.steam.Apps[owner], strconv.FormatUint(uint64(owner), 10)
 	}
 	return "", ""
+}
+
+// picture returns the address of Steam's picture of game, an app ID from
+// lookup. Newer games keep it in a hash folder named by the map; older ones
+// at header.jpg.
+func (n *names) picture(game string) string {
+	id, err := strconv.ParseUint(game, 10, 32)
+	if err != nil {
+		return ""
+	}
+	path := "header.jpg"
+	n.mu.RLock()
+	if n.steam != nil && n.steam.Pictures[uint32(id)] != "" {
+		path = n.steam.Pictures[uint32(id)]
+	}
+	n.mu.RUnlock()
+	return steamPictures + "/store_item_assets/steam/apps/" + game + "/" + path
+}
+
+// pictureURL matches a lancache-pics header image in a hash folder.
+var pictureURL = regexp.MustCompile(`^https://shared\.(?:akamai|fastly)\.steamstatic\.com/store_item_assets/steam/apps/(\d+)/([0-9a-f]{40}/[a-z_]+\.jpg)$`)
+
+// picturePath returns the hash folder and file of app's picture from url,
+// or "" if url is not one.
+func picturePath(url string, app int64) string {
+	m := pictureURL.FindStringSubmatch(url)
+	if m == nil || m[1] != strconv.FormatInt(app, 10) {
+		return ""
+	}
+	return m[2]
 }
 
 // poke makes run look at the setting again now.
@@ -347,7 +381,7 @@ func (n *names) get(ctx context.Context, url string) (io.ReadCloser, error) {
 // file is never held in memory. A depot is kept only when its record names
 // the app that owns it.
 func parseSteamMap(r io.Reader) (*steamNames, error) {
-	s := &steamNames{Depots: map[uint32]uint32{}, Apps: map[uint32]string{}}
+	s := &steamNames{Depots: map[uint32]uint32{}, Apps: map[uint32]string{}, Pictures: map[uint32]string{}}
 	dec := json.NewDecoder(r)
 	if err := expectDelim(dec, '{'); err != nil {
 		return nil, err
@@ -377,9 +411,10 @@ func parseSteamMap(r io.Reader) (*steamNames, error) {
 				return nil, err
 			}
 			var e struct {
-				Owner int64    `json:"ownerId"`
-				Apps  []int64  `json:"appIds"`
-				Names []string `json:"appNames"`
+				Owner  int64    `json:"ownerId"`
+				Apps   []int64  `json:"appIds"`
+				Names  []string `json:"appNames"`
+				Images []string `json:"appHeaderImages"`
 			}
 			if json.Unmarshal(raw, &e) != nil {
 				continue
@@ -395,6 +430,11 @@ func parseSteamMap(r io.Reader) (*steamNames, error) {
 			}
 			s.Depots[uint32(depot)] = uint32(e.Owner)
 			s.Apps[uint32(e.Owner)] = name
+			if i < len(e.Images) {
+				if path := picturePath(e.Images[i], e.Owner); path != "" {
+					s.Pictures[uint32(e.Owner)] = path
+				}
+			}
 		}
 		if err := expectDelim(dec, '}'); err != nil {
 			return nil, err

@@ -47,8 +47,8 @@ internet access keeps Steam IDs bare:
   downloads it from GitHub (about 200 MB, through `UPSTREAM_DNS`, not limited
   by `UPSTREAM_RATE_LIMIT`, so it never slows game downloads), checks its
   SHA-256, and checks for a new release once a day. It keeps a small copy
-  (about 9 MB) in `GAME_NAMES_FILE`, so a restart does not download it again.
-  The map is read a depot at a time and takes about 15 MB of memory once
+  (about 12 MB) in `GAME_NAMES_FILE`, so a restart does not download it again.
+  The map is read a depot at a time and takes about 18 MB of memory once
   loaded. A new release that names more than 20% fewer depots than the
   loaded map is refused and logged, since a map cut short would leave most
   games nameless. The fork is used because the original
@@ -77,7 +77,9 @@ on, and is off by default because of what it tells Valve: each browser viewing
 the dashboard loads the pictures straight from Steam's servers
 (`shared.akamai.steamstatic.com`), so Valve and its CDN see which games were
 downloaded through the cache, and from which address. CacheParty itself never
-fetches them. With it off, the page asks Steam for nothing. On a network
+fetches them. Newer games keep their picture in a folder named by a hash,
+which the lancache-pics map gives; other games use Steam's plain
+`header.jpg`. With it off, the page asks Steam for nothing. On a network
 without internet access the pictures stay blank.
 
 ### Clients and upstream domains
