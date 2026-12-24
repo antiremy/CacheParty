@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,21 +47,42 @@ type Options struct {
 	// BytesWritten, if set, counts chunk bytes written to disk as they are
 	// written, so a long fill shows up while it runs.
 	BytesWritten *metrics.Counter
+	// Now stamps access times. Default time.Now; tests set their own.
+	Now func() time.Time
 }
 
 // entry is the in-memory index record for one chunk. It is stored by value
 // and holds no pointers, so the garbage collector never has to scan the
-// index, however many chunks it holds.
+// index, however many chunks it holds. It is 16 bytes, because the index
+// is most of the memory a large cache uses.
 type entry struct {
-	size       int64
-	lastAccess int64
-	id         uint32 // per commit, so a re-commit is never mistaken for the entry it replaced
-	seen       uint32 // generation of the last Scrub that found its file
-	dirty      bool   // already queued for the next flush
+	size   uint32
+	access uint32 // whole seconds since accessEpoch, rounded up
+	id     uint32 // new on every commit and access, so a change is never missed
+	seen   uint16 // low bits of the generation of the last Scrub that found its file
+	dirty  bool   // already queued for the next flush
 	// verified: the file is known to hold size bytes, because this process
 	// wrote it or Get has checked it. Only a crash before start-up can
 	// leave a short file, so one check per entry is enough.
 	verified bool
+}
+
+// accessEpoch is 2020-01-01 UTC. Seconds since then fit a uint32 until 2156.
+const accessEpoch = 1577836800
+
+// packAccess rounds up, so an access is never recorded as earlier than it was.
+func packAccess(ns int64) uint32 {
+	sec := ns/1e9 - accessEpoch
+	if ns%1e9 > 0 {
+		sec++
+	}
+	return uint32(min(max(sec, 0), math.MaxUint32))
+}
+
+func (e entry) lastAccess() int64 { return (int64(e.access) + accessEpoch) * 1e9 }
+
+func (e entry) info() Info {
+	return Info{Size: int64(e.size), LastAccess: e.lastAccess(), Version: e.id}
 }
 
 type shard struct {
@@ -81,6 +103,7 @@ type FileStore struct {
 	db      *bolt.DB
 	log     *slog.Logger
 	written *metrics.Counter
+	now     func() time.Time
 
 	shards [shardCount]shard
 
@@ -114,6 +137,9 @@ func Open(dir string, opts Options) (*FileStore, error) {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
 	tmp := filepath.Join(dir, tmpDir)
 	// Anything in tmp is an interrupted write from a previous run.
 	if err := os.RemoveAll(tmp); err != nil {
@@ -131,6 +157,7 @@ func Open(dir string, opts Options) (*FileStore, error) {
 		db:       db,
 		log:      opts.Log,
 		written:  opts.BytesWritten,
+		now:      opts.Now,
 		objects:  make(map[Key]*ObjectMeta),
 		deleted:  make(map[Key]struct{}),
 		objDirty: make(map[Key]*ObjectMeta),
@@ -163,14 +190,18 @@ func (s *FileStore) load() error {
 			if len(k) != len(Key{}) || len(v) != chunkRecordSize {
 				return nil // unknown record: ignore rather than guess
 			}
+			size := binary.LittleEndian.Uint64(v)
+			if size > math.MaxUint32 {
+				return nil
+			}
 			e := entry{
-				size:       int64(binary.LittleEndian.Uint64(v)),
-				lastAccess: int64(binary.LittleEndian.Uint64(v[8:])),
-				id:         s.entryID.Add(1),
+				size:   uint32(size),
+				access: packAccess(int64(binary.LittleEndian.Uint64(v[8:]))),
+				id:     s.entryID.Add(1),
 			}
 			s.shardOf(Key(k)).m[Key(k)] = e
 			s.chunks.Add(1)
-			s.bytes.Add(e.size)
+			s.bytes.Add(int64(e.size))
 			return nil
 		})
 		if err != nil {
@@ -237,7 +268,7 @@ func (s *FileStore) Get(k Key) (Chunk, error) {
 			f.Close()
 			return Chunk{}, err
 		}
-		if st.Size() != e.size {
+		if st.Size() != int64(e.size) {
 			f.Close()
 			if s.drop(k, e.id) {
 				s.log.Warn("cached chunk file has the wrong size; removed it", "path", p, "size", st.Size(), "want", e.size)
@@ -246,23 +277,24 @@ func (s *FileStore) Get(k Key) (Chunk, error) {
 		}
 	}
 	s.touch(k, e.id)
-	return Chunk{File: f, Size: e.size}, nil
+	return Chunk{File: f, Size: int64(e.size)}, nil
 }
 
 // touch records an access in memory, and that the entry's file has been
 // verified; the bbolt write happens at the next flush, and only once per
 // flush interval per chunk.
 func (s *FileStore) touch(k Key, id uint32) {
-	now := time.Now().UnixNano()
+	now := packAccess(s.now().UnixNano())
 	sh := s.shardOf(k)
 	sh.mu.Lock()
 	e, ok := sh.m[k]
 	if !ok || e.id != id {
 		sh.mu.Unlock()
-		return // gone, or replaced by a newer commit
+		return // gone, or changed since the caller looked
 	}
 	queue := !e.dirty
-	e.lastAccess, e.dirty, e.verified = now, true, true
+	e.access, e.dirty, e.verified = now, true, true
+	e.id = s.entryID.Add(1)
 	sh.m[k] = e
 	sh.mu.Unlock()
 	if queue {
@@ -278,13 +310,13 @@ func (s *FileStore) Stat(k Key) (Info, error) {
 	if !ok {
 		return Info{}, ErrNotFound
 	}
-	return Info{Size: e.size, LastAccess: e.lastAccess}, nil
+	return e.info(), nil
 }
 
 // Commit implements ChunkStore.
 func (s *FileStore) Commit(k Key, size int64, r io.Reader) error {
-	if size < 0 {
-		return fmt.Errorf("store: negative chunk size %d", size)
+	if size < 0 || size > math.MaxUint32 {
+		return fmt.Errorf("store: chunk size %d out of range", size)
 	}
 	tmp := filepath.Join(s.root, tmpDir, fmt.Sprintf("%016x.%d", s.tmpSeq.Add(1), os.Getpid()))
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
@@ -361,14 +393,14 @@ func (s *FileStore) fill(f *os.File, size int64, r io.Reader) error {
 
 // publish makes a renamed file visible in the index.
 func (s *FileStore) publish(k Key, size int64) {
-	e := entry{size: size, lastAccess: time.Now().UnixNano(), id: s.entryID.Add(1), dirty: true, verified: true}
+	e := entry{size: uint32(size), access: packAccess(s.now().UnixNano()), id: s.entryID.Add(1), dirty: true, verified: true}
 	sh := s.shardOf(k)
 	sh.mu.Lock()
 	old, had := sh.m[k]
 	sh.m[k] = e
 	sh.mu.Unlock()
 	if had {
-		s.bytes.Add(size - old.size)
+		s.bytes.Add(size - int64(old.size))
 	} else {
 		s.chunks.Add(1)
 		s.bytes.Add(size)
@@ -418,7 +450,7 @@ func (s *FileStore) forget(k Key, id uint32) bool {
 	delete(sh.m, k)
 	sh.mu.Unlock()
 	s.chunks.Add(-1)
-	s.bytes.Add(-cur.size)
+	s.bytes.Add(-int64(cur.size))
 	s.pendMu.Lock()
 	s.deleted[k] = struct{}{}
 	s.pendMu.Unlock()
@@ -437,7 +469,7 @@ func (s *FileStore) Iterate(fn func(Key, Info) bool) {
 		batch = batch[:0]
 		sh.mu.RLock()
 		for k, e := range sh.m {
-			batch = append(batch, kv{k, Info{e.size, e.lastAccess}})
+			batch = append(batch, kv{k, e.info()})
 		}
 		sh.mu.RUnlock()
 		for _, x := range batch {
@@ -563,7 +595,7 @@ func (s *FileStore) Flush() error {
 			}
 			at := len(slab)
 			slab = binary.LittleEndian.AppendUint64(slab, uint64(e.size))
-			slab = binary.LittleEndian.AppendUint64(slab, uint64(e.lastAccess))
+			slab = binary.LittleEndian.AppendUint64(slab, uint64(e.lastAccess()))
 			if err := cb.Put(k[:], slab[at:len(slab):len(slab)]); err != nil {
 				return err
 			}

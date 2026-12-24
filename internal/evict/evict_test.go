@@ -22,12 +22,14 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	st, err := store.Open(t.TempDir(), store.Options{FlushInterval: time.Hour, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	e := &env{now: time.Now(), free: 1 << 40}
+	st, err := store.Open(t.TempDir(), store.Options{FlushInterval: time.Hour, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return e.now }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	return &env{st: st, now: time.Now(), free: 1 << 40}
+	e.st = st
+	return e
 }
 
 func (e *env) evictor(c Config) *Evictor {
@@ -67,14 +69,12 @@ func (e *env) put(t *testing.T, name string, chunks int, short int64) (store.Key
 
 func (e *env) has(k store.Key) bool { _, err := e.st.Stat(k); return err == nil }
 
-// The store stamps access times with the real clock, so age tests use real,
-// short intervals.
 func TestExpiresChunksNotAccessedForMaxAge(t *testing.T) {
 	e := newEnv(t)
 	_, old := e.put(t, "/old", 2, 0)
-	time.Sleep(200 * time.Millisecond)
+	e.now = e.now.Add(200 * time.Second)
 	_, fresh := e.put(t, "/fresh", 1, 0)
-	ev := e.evictor(Config{MaxAge: 150 * time.Millisecond, Now: time.Now})
+	ev := e.evictor(Config{MaxAge: 150 * time.Second})
 	res := ev.Sweep()
 	if res.Expired != 2 || e.has(old[0]) || e.has(old[1]) || !e.has(fresh[0]) {
 		t.Fatalf("res = %+v; old %v %v fresh %v", res, e.has(old[0]), e.has(old[1]), e.has(fresh[0]))
@@ -84,14 +84,14 @@ func TestExpiresChunksNotAccessedForMaxAge(t *testing.T) {
 func TestAccessKeepsChunkAlive(t *testing.T) {
 	e := newEnv(t)
 	_, keys := e.put(t, "/a", 1, 0)
-	time.Sleep(120 * time.Millisecond)
+	e.now = e.now.Add(120 * time.Second)
 	c, err := e.st.Get(keys[0])
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.Close()
-	time.Sleep(60 * time.Millisecond) // 180 ms since the write, 60 since the read
-	ev := e.evictor(Config{MaxAge: 150 * time.Millisecond, Now: time.Now})
+	e.now = e.now.Add(60 * time.Second) // 180 s since the write, 60 since the read
+	ev := e.evictor(Config{MaxAge: 150 * time.Second})
 	if res := ev.Sweep(); res.Expired != 0 || !e.has(keys[0]) {
 		t.Fatalf("recently accessed chunk expired: %+v", res)
 	}
@@ -100,9 +100,9 @@ func TestAccessKeepsChunkAlive(t *testing.T) {
 func TestEvictsLeastRecentlyUsedOverMaxBytes(t *testing.T) {
 	e := newEnv(t)
 	_, a := e.put(t, "/a", 3, 0) // 300 bytes
-	time.Sleep(2 * time.Millisecond)
+	e.now = e.now.Add(time.Second)
 	_, b := e.put(t, "/b", 3, 0)
-	time.Sleep(2 * time.Millisecond)
+	e.now = e.now.Add(time.Second)
 	c, err := e.st.Get(a[0]) // a[0] becomes the most recently used
 	if err != nil {
 		t.Fatal(err)
@@ -248,9 +248,9 @@ func TestFullExpiryPassRunsPeriodically(t *testing.T) {
 func TestEvictionRetriesWhenVictimIsRead(t *testing.T) {
 	e := newEnv(t)
 	_, a := e.put(t, "/a", 1, 0)
-	time.Sleep(2 * time.Millisecond)
+	e.now = e.now.Add(time.Second)
 	_, b := e.put(t, "/b", 1, 0)
-	time.Sleep(2 * time.Millisecond)
+	e.now = e.now.Add(time.Second)
 	_, c := e.put(t, "/c", 1, 0)
 	cs := &countingStore{ChunkStore: e.st}
 	cs.after = func() {
@@ -270,6 +270,33 @@ func TestEvictionRetriesWhenVictimIsRead(t *testing.T) {
 	}
 	if res.Evicted != 1 || cs.iterations != 2 {
 		t.Errorf("res %+v after %d passes", res, cs.iterations)
+	}
+}
+
+// Access times are kept to the second. A read in the same second as the
+// victim's last access must still spare it from the pass that picked it.
+func TestEvictionSparesVictimReadInSameSecond(t *testing.T) {
+	e := newEnv(t)
+	start := e.now
+	_, a := e.put(t, "/a", 1, 0)
+	e.now = e.now.Add(time.Second)
+	_, b := e.put(t, "/b", 1, 0)
+	cs := &countingStore{ChunkStore: e.st}
+	cs.after = func() {
+		if cs.iterations == 1 {
+			e.now = start
+			ch, err := e.st.Get(a[0]) // same second as a's commit
+			if err != nil {
+				t.Fatal(err)
+			}
+			ch.Close()
+		}
+	}
+	ev := e.evictor(Config{MaxBytes: 150})
+	ev.cfg.Store = cs
+	res := ev.Sweep()
+	if cs.iterations != 2 || res.Evicted != 1 || !e.has(b[0]) {
+		t.Errorf("res %+v after %d passes, b kept %v; want a spared once, then evicted", res, cs.iterations, e.has(b[0]))
 	}
 }
 

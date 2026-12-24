@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,11 +16,18 @@ import (
 	"testing/iotest"
 	"time"
 	"unsafe"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 func open(t *testing.T, dir string) *FileStore {
 	t.Helper()
-	s, err := Open(dir, Options{FlushInterval: time.Hour, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	return openClock(t, dir, nil)
+}
+
+func openClock(t *testing.T, dir string, now func() time.Time) *FileStore {
+	t.Helper()
+	s, err := Open(dir, Options{FlushInterval: time.Hour, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,8 +403,8 @@ func TestIndexHoldsNoPointers(t *testing.T) {
 	if !noPointers(m.Key()) || !noPointers(m.Elem()) {
 		t.Errorf("%v holds pointers", m)
 	}
-	if size := reflect.TypeOf(entry{}).Size(); size > 32 {
-		t.Errorf("entry is %d bytes, want <= 32", size)
+	if size := reflect.TypeOf(entry{}).Size(); size > 16 {
+		t.Errorf("entry is %d bytes, want <= 16", size)
 	}
 }
 
@@ -618,5 +626,61 @@ func TestObjectRecordCompatibility(t *testing.T) {
 	}
 	if _, ok := decodeObject(rec[:len(rec)-1], nil); ok {
 		t.Error("truncated App accepted")
+	}
+}
+
+func TestPackAccessRoundsUpAndClamps(t *testing.T) {
+	ns := int64(accessEpoch+100)*1e9 + 1
+	if got := (entry{access: packAccess(ns)}).lastAccess(); got < ns || got-ns >= 1e9 {
+		t.Errorf("packAccess(%d) unpacks to %d, want within a second at or after", ns, got)
+	}
+	if got := packAccess(0); got != 0 {
+		t.Errorf("packAccess(0) = %d, want 0", got)
+	}
+	if got := packAccess(math.MaxInt64); got != math.MaxUint32 {
+		t.Errorf("packAccess(max) = %d, want %d", got, uint32(math.MaxUint32))
+	}
+}
+
+func TestCommitRejectsChunkOver4GiB(t *testing.T) {
+	s := open(t, t.TempDir())
+	defer s.Close()
+	k := ChunkKey(ObjectKey("a", "/b"), 10, 0)
+	if err := s.Commit(k, math.MaxUint32+1, strings.NewReader("")); err == nil {
+		t.Error("Commit accepted a chunk over 4 GiB")
+	}
+}
+
+func TestOpenSkipsDamagedChunkRecords(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	good := ChunkKey(ObjectKey("a", "/b"), 10, 0)
+	s.Commit(good, 5, strings.NewReader("hello"))
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := bolt.Open(filepath.Join(dir, indexFile), 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketChunks)
+		for i, v := range [][]byte{{}, {1, 2, 3}, make([]byte, chunkRecordSize-1), make([]byte, chunkRecordSize+1)} {
+			k := ChunkKey(ObjectKey("a", "/bad"), 10, int64(i))
+			if err := b.Put(k[:], v); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s = open(t, dir)
+	defer s.Close()
+	if n, b := s.Usage(); n != 1 || b != 5 {
+		t.Errorf("Usage = %d, %d; want only the good chunk", n, b)
 	}
 }

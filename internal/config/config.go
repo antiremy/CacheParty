@@ -4,6 +4,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -92,6 +93,9 @@ func Load(getenv func(string) string) (*Config, error) {
 	}
 	if c.SliceSize <= 0 || c.CacheDiskSize <= 0 {
 		return nil, fmt.Errorf("CACHE_SLICE_SIZE and CACHE_DISK_SIZE must be positive")
+	}
+	if c.SliceSize > math.MaxUint32 {
+		return nil, fmt.Errorf("CACHE_SLICE_SIZE: must be under 4g")
 	}
 	if c.MaxPrefetches, err = strconv.Atoi(get("CACHE_MAX_PREFETCHES")); err != nil || c.MaxPrefetches < 0 {
 		return nil, fmt.Errorf("CACHE_MAX_PREFETCHES: must be a non-negative integer")
