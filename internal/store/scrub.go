@@ -56,7 +56,7 @@ func (s *FileStore) Scrub(ctx context.Context, opt ScrubOptions) (ScrubResult, e
 		return res, ErrScrubRunning
 	}
 	defer s.scrubMu.Unlock()
-	gen := s.scrubGen.Add(1)
+	mark := (s.scrubGen.Add(1)-1)%maxSeen + 1 // 1 to maxSeen; 0 is never seen
 	began := time.Now()
 	indexBegan := s.now().UnixNano()
 	logged := 0
@@ -87,7 +87,7 @@ func (s *FileStore) Scrub(ctx context.Context, opt ScrubOptions) (ScrubResult, e
 				continue
 			}
 			for _, f := range files {
-				s.scrubFile(filepath.Join(p2, f.Name()), f, gen, began, &opt, &res, &logged)
+				s.scrubFile(filepath.Join(p2, f.Name()), f, mark, began, &opt, &res, &logged)
 			}
 		}
 	}
@@ -100,7 +100,7 @@ func (s *FileStore) Scrub(ctx context.Context, opt ScrubOptions) (ScrubResult, e
 			return true
 		}
 		e, ok := s.lookup(k)
-		if !ok || e.seen == uint16(gen) || (!opt.DryRun && !s.forget(k, e.id)) {
+		if !ok || e.seen() == mark || (!opt.DryRun && !s.forget(k, e.id)) {
 			return true
 		}
 		res.Missing++
@@ -112,7 +112,7 @@ func (s *FileStore) Scrub(ctx context.Context, opt ScrubOptions) (ScrubResult, e
 	return res, nil
 }
 
-func (s *FileStore) scrubFile(path string, d fs.DirEntry, gen uint32, began time.Time, opt *ScrubOptions, res *ScrubResult, logged *int) {
+func (s *FileStore) scrubFile(path string, d fs.DirEntry, mark uint32, began time.Time, opt *ScrubOptions, res *ScrubResult, logged *int) {
 	var k Key
 	if d.IsDir() || len(d.Name()) != 2*len(k) {
 		return
@@ -124,7 +124,7 @@ func (s *FileStore) scrubFile(path string, d fs.DirEntry, gen uint32, began time
 		return // right name, wrong directory
 	}
 	res.Files++
-	e, indexed := s.markSeen(k, gen)
+	e, indexed := s.markSeen(k, mark)
 	info, err := d.Info()
 	if err != nil {
 		return // gone since the listing
@@ -149,7 +149,7 @@ func (s *FileStore) scrubFile(path string, d fs.DirEntry, gen uint32, began time
 		return
 	}
 	// Re-check: it may have been indexed since the lookup above.
-	if _, indexed := s.markSeen(k, gen); indexed {
+	if _, indexed := s.markSeen(k, mark); indexed {
 		return
 	}
 	if !opt.DryRun {
@@ -162,15 +162,15 @@ func (s *FileStore) scrubFile(path string, d fs.DirEntry, gen uint32, began time
 	res.Freed += info.Size()
 }
 
-// markSeen records that scrub generation gen found k's file, and returns
+// markSeen records that the scrub using mark found k's file, and returns
 // k's entry if k is indexed.
-func (s *FileStore) markSeen(k Key, gen uint32) (entry, bool) {
+func (s *FileStore) markSeen(k Key, mark uint32) (entry, bool) {
 	sh := s.shardOf(k)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	e, ok := sh.m[k]
 	if ok {
-		e.seen = uint16(gen)
+		e.setSeen(mark)
 		sh.m[k] = e
 	}
 	return e, ok

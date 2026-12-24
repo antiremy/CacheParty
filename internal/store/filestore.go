@@ -53,33 +53,58 @@ type Options struct {
 
 // entry is the in-memory index record for one chunk. It is stored by value
 // and holds no pointers, so the garbage collector never has to scan the
-// index, however many chunks it holds. It is 16 bytes, because the index
+// index, however many chunks it holds. It is 12 bytes, because the index
 // is most of the memory a large cache uses.
 type entry struct {
-	size   uint32
-	access uint32 // whole seconds since accessEpoch, rounded up
-	id     uint32 // new on every commit and access, so a change is never missed
-	seen   uint16 // low bits of the generation of the last Scrub that found its file
-	dirty  bool   // already queued for the next flush
-	// verified: the file is known to hold size bytes, because this process
-	// wrote it or Get has checked it. Only a crash before start-up can
-	// leave a short file, so one check per entry is enough.
-	verified bool
+	size uint32
+	id   uint32 // new on every commit and access, so a change is never missed
+	bits uint32 // access minutes (24 bits), scrub mark (6), dirty, verified
 }
 
-// accessEpoch is 2020-01-01 UTC. Seconds since then fit a uint32 until 2156.
-const accessEpoch = 1577836800
+const (
+	// entryVerified: the file is known to hold size bytes, because this
+	// process wrote it or Get has checked it. Only a crash before start-up
+	// can leave a short file, so one check per entry is enough.
+	entryVerified = 1 << 0
+	entryDirty    = 1 << 1 // already queued for the next flush
+	seenShift     = 2
+	maxSeen       = 1<<6 - 1
+	accessShift   = 8
+	maxAccess     = 1<<24 - 1
 
-// packAccess rounds up, so an access is never recorded as earlier than it was.
+	// accessEpoch is 2020-01-01 UTC. Minutes since then fit 24 bits until
+	// late 2051.
+	accessEpoch = 1577836800
+)
+
+// packAccess converts to whole minutes since accessEpoch. It rounds up, so
+// an access is never recorded as earlier than it was.
 func packAccess(ns int64) uint32 {
-	sec := ns/1e9 - accessEpoch
-	if ns%1e9 > 0 {
-		sec++
+	const minute = int64(time.Minute)
+	n := ns/minute - accessEpoch/60
+	if ns%minute > 0 {
+		n++
 	}
-	return uint32(min(max(sec, 0), math.MaxUint32))
+	return uint32(min(max(n, 0), maxAccess))
 }
 
-func (e entry) lastAccess() int64 { return (int64(e.access) + accessEpoch) * 1e9 }
+func (e entry) lastAccess() int64 {
+	return (int64(e.bits>>accessShift)*60 + accessEpoch) * 1e9
+}
+
+func (e *entry) setAccess(minutes uint32) {
+	e.bits = e.bits&(1<<accessShift-1) | minutes<<accessShift
+}
+
+// seen is the mark of the last Scrub that found the entry's file, or 0.
+func (e entry) seen() uint32 { return e.bits >> seenShift & maxSeen }
+
+func (e *entry) setSeen(mark uint32) {
+	e.bits = e.bits&^(maxSeen<<seenShift) | mark<<seenShift
+}
+
+func (e entry) dirty() bool    { return e.bits&entryDirty != 0 }
+func (e entry) verified() bool { return e.bits&entryVerified != 0 }
 
 func (e entry) info() Info {
 	return Info{Size: int64(e.size), LastAccess: e.lastAccess(), Version: e.id}
@@ -195,9 +220,9 @@ func (s *FileStore) load() error {
 				return nil
 			}
 			e := entry{
-				size:   uint32(size),
-				access: packAccess(int64(binary.LittleEndian.Uint64(v[8:]))),
-				id:     s.entryID.Add(1),
+				size: uint32(size),
+				id:   s.entryID.Add(1),
+				bits: packAccess(int64(binary.LittleEndian.Uint64(v[8:]))) << accessShift,
 			}
 			s.shardOf(Key(k)).m[Key(k)] = e
 			s.chunks.Add(1)
@@ -262,7 +287,7 @@ func (s *FileStore) Get(k Key) (Chunk, error) {
 	}
 	// A crash between rename and writeback can leave a short or empty file.
 	// Never serve it.
-	if !e.verified {
+	if !e.verified() {
 		st, err := f.Stat()
 		if err != nil {
 			f.Close()
@@ -292,8 +317,9 @@ func (s *FileStore) touch(k Key, id uint32) {
 		sh.mu.Unlock()
 		return // gone, or changed since the caller looked
 	}
-	queue := !e.dirty
-	e.access, e.dirty, e.verified = now, true, true
+	queue := !e.dirty()
+	e.setAccess(now)
+	e.bits |= entryDirty | entryVerified
 	e.id = s.entryID.Add(1)
 	sh.m[k] = e
 	sh.mu.Unlock()
@@ -393,7 +419,11 @@ func (s *FileStore) fill(f *os.File, size int64, r io.Reader) error {
 
 // publish makes a renamed file visible in the index.
 func (s *FileStore) publish(k Key, size int64) {
-	e := entry{size: uint32(size), access: packAccess(s.now().UnixNano()), id: s.entryID.Add(1), dirty: true, verified: true}
+	e := entry{
+		size: uint32(size),
+		id:   s.entryID.Add(1),
+		bits: packAccess(s.now().UnixNano())<<accessShift | entryDirty | entryVerified,
+	}
 	sh := s.shardOf(k)
 	sh.mu.Lock()
 	old, had := sh.m[k]
@@ -586,7 +616,7 @@ func (s *FileStore) Flush() error {
 			sh.mu.Lock()
 			e, ok := sh.m[k]
 			if ok {
-				e.dirty = false
+				e.bits &^= entryDirty
 				sh.m[k] = e
 			}
 			sh.mu.Unlock()

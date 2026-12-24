@@ -203,3 +203,26 @@ func TestOneScrubAtATime(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The scrub mark is only a few bits wide. When it comes round again, a file
+// that has gone missing must still be noticed.
+func TestScrubFindsMissingFileWhenMarkWraps(t *testing.T) {
+	for _, before := range []uint32{0, maxSeen - 1, maxSeen, maxSeen + 1} {
+		clock := time.Now()
+		s := openClock(t, t.TempDir(), func() time.Time { return clock })
+		s.scrubGen.Store(before)
+		k := ChunkKey(ObjectKey("id", "/gone"), 100, 0)
+		if err := s.Commit(k, 1, bytes.NewReader([]byte{1})); err != nil {
+			t.Fatal(err)
+		}
+		clock = clock.Add(time.Minute)
+		if res, err := s.Scrub(context.Background(), ScrubOptions{}); err != nil || res.Missing != 0 {
+			t.Errorf("from %d, file present: %+v, %v", before, res, err)
+		}
+		os.Remove(s.path(k))
+		if res, err := s.Scrub(context.Background(), ScrubOptions{}); err != nil || res.Missing != 1 {
+			t.Errorf("from %d, file gone: %+v, %v", before, res, err)
+		}
+		s.Close()
+	}
+}
