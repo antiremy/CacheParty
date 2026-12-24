@@ -133,9 +133,10 @@ type Result struct {
 }
 
 type victim struct {
-	k      store.Key
-	size   int64
-	access int64
+	k       store.Key
+	size    int64
+	access  int64
+	version uint32
 }
 
 // Sweep runs one pass. It is not safe to call concurrently with itself.
@@ -195,7 +196,7 @@ func (e *Evictor) scan(expire bool, cutoff, need int64, res *Result) {
 			}
 			oldest, any = min(oldest, info.LastAccess), true
 			if lru.need > 0 {
-				lru.offer(victim{k, info.Size, info.LastAccess})
+				lru.offer(victim{k, info.Size, info.LastAccess, info.Version})
 			}
 			return true
 		})
@@ -211,7 +212,7 @@ func (e *Evictor) scan(expire bool, cutoff, need int64, res *Result) {
 				return
 			}
 			// Skip what was read since the snapshot.
-			if info, err := st.Stat(v.k); err != nil || info.LastAccess != v.access {
+			if info, err := st.Stat(v.k); err != nil || info.Version != v.version {
 				skipped = true
 				continue
 			}

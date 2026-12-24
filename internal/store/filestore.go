@@ -58,7 +58,7 @@ type Options struct {
 type entry struct {
 	size   uint32
 	access uint32 // whole seconds since accessEpoch, rounded up
-	id     uint32 // per commit, so a re-commit is never mistaken for the entry it replaced
+	id     uint32 // new on every commit and access, so a change is never missed
 	seen   uint16 // low bits of the generation of the last Scrub that found its file
 	dirty  bool   // already queued for the next flush
 	// verified: the file is known to hold size bytes, because this process
@@ -81,7 +81,9 @@ func packAccess(ns int64) uint32 {
 
 func (e entry) lastAccess() int64 { return (int64(e.access) + accessEpoch) * 1e9 }
 
-func (e entry) info() Info { return Info{Size: int64(e.size), LastAccess: e.lastAccess()} }
+func (e entry) info() Info {
+	return Info{Size: int64(e.size), LastAccess: e.lastAccess(), Version: e.id}
+}
 
 type shard struct {
 	mu sync.RWMutex
@@ -185,9 +187,12 @@ func (s *FileStore) load() error {
 			return err
 		}
 		err = cb.ForEach(func(k, v []byte) error {
-			size := binary.LittleEndian.Uint64(v)
-			if len(k) != len(Key{}) || len(v) != chunkRecordSize || size > math.MaxUint32 {
+			if len(k) != len(Key{}) || len(v) != chunkRecordSize {
 				return nil // unknown record: ignore rather than guess
+			}
+			size := binary.LittleEndian.Uint64(v)
+			if size > math.MaxUint32 {
+				return nil
 			}
 			e := entry{
 				size:   uint32(size),
@@ -285,10 +290,11 @@ func (s *FileStore) touch(k Key, id uint32) {
 	e, ok := sh.m[k]
 	if !ok || e.id != id {
 		sh.mu.Unlock()
-		return // gone, or replaced by a newer commit
+		return // gone, or changed since the caller looked
 	}
 	queue := !e.dirty
 	e.access, e.dirty, e.verified = now, true, true
+	e.id = s.entryID.Add(1)
 	sh.m[k] = e
 	sh.mu.Unlock()
 	if queue {

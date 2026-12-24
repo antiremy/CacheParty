@@ -16,6 +16,8 @@ import (
 	"testing/iotest"
 	"time"
 	"unsafe"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 func open(t *testing.T, dir string) *FileStore {
@@ -646,5 +648,39 @@ func TestCommitRejectsChunkOver4GiB(t *testing.T) {
 	k := ChunkKey(ObjectKey("a", "/b"), 10, 0)
 	if err := s.Commit(k, math.MaxUint32+1, strings.NewReader("")); err == nil {
 		t.Error("Commit accepted a chunk over 4 GiB")
+	}
+}
+
+func TestOpenSkipsDamagedChunkRecords(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	good := ChunkKey(ObjectKey("a", "/b"), 10, 0)
+	s.Commit(good, 5, strings.NewReader("hello"))
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := bolt.Open(filepath.Join(dir, indexFile), 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketChunks)
+		for i, v := range [][]byte{{}, {1, 2, 3}, make([]byte, chunkRecordSize-1), make([]byte, chunkRecordSize+1)} {
+			k := ChunkKey(ObjectKey("a", "/bad"), 10, int64(i))
+			if err := b.Put(k[:], v); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s = open(t, dir)
+	defer s.Close()
+	if n, b := s.Usage(); n != 1 || b != 5 {
+		t.Errorf("Usage = %d, %d; want only the good chunk", n, b)
 	}
 }

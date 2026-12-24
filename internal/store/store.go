@@ -83,6 +83,9 @@ func (m *ObjectMeta) LastModifiedHeader() []string { return m.modHdr }
 type Info struct {
 	Size       int64
 	LastAccess int64 // unix nanoseconds
+	// Version changes on every commit and every read, even when LastAccess,
+	// which has whole-second precision, does not.
+	Version uint32
 }
 
 // Chunk is an open chunk, returned by value (no allocation per hit). The zero

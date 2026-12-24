@@ -273,6 +273,33 @@ func TestEvictionRetriesWhenVictimIsRead(t *testing.T) {
 	}
 }
 
+// Access times are kept to the second. A read in the same second as the
+// victim's last access must still spare it from the pass that picked it.
+func TestEvictionSparesVictimReadInSameSecond(t *testing.T) {
+	e := newEnv(t)
+	start := e.now
+	_, a := e.put(t, "/a", 1, 0)
+	e.now = e.now.Add(time.Second)
+	_, b := e.put(t, "/b", 1, 0)
+	cs := &countingStore{ChunkStore: e.st}
+	cs.after = func() {
+		if cs.iterations == 1 {
+			e.now = start
+			ch, err := e.st.Get(a[0]) // same second as a's commit
+			if err != nil {
+				t.Fatal(err)
+			}
+			ch.Close()
+		}
+	}
+	ev := e.evictor(Config{MaxBytes: 150})
+	ev.cfg.Store = cs
+	res := ev.Sweep()
+	if cs.iterations != 2 || res.Evicted != 1 || !e.has(b[0]) {
+		t.Errorf("res %+v after %d passes, b kept %v; want a spared once, then evicted", res, cs.iterations, e.has(b[0]))
+	}
+}
+
 func TestLRUSetKeepsOldestCoveringNeed(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	for trial := 0; trial < 100; trial++ {
