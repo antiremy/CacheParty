@@ -199,7 +199,7 @@ func TestGetVerifiesSizeOncePerEntry(t *testing.T) {
 	if err := s.Commit(k, 4, strings.NewReader("data")); err != nil {
 		t.Fatal(err)
 	}
-	if e, _ := s.lookup(k); !e.verified {
+	if e, _ := s.lookup(k); !e.verified() {
 		t.Error("committed entry not verified")
 	}
 	if err := s.Close(); err != nil {
@@ -208,7 +208,7 @@ func TestGetVerifiesSizeOncePerEntry(t *testing.T) {
 
 	s = open(t, dir)
 	defer s.Close()
-	if e, _ := s.lookup(k); e.verified {
+	if e, _ := s.lookup(k); e.verified() {
 		t.Error("loaded entry verified before any Get")
 	}
 	c, err := s.Get(k)
@@ -216,7 +216,7 @@ func TestGetVerifiesSizeOncePerEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Close()
-	if e, _ := s.lookup(k); !e.verified {
+	if e, _ := s.lookup(k); !e.verified() {
 		t.Error("entry not verified after Get")
 	}
 }
@@ -403,8 +403,8 @@ func TestIndexHoldsNoPointers(t *testing.T) {
 	if !noPointers(m.Key()) || !noPointers(m.Elem()) {
 		t.Errorf("%v holds pointers", m)
 	}
-	if size := reflect.TypeOf(entry{}).Size(); size > 16 {
-		t.Errorf("entry is %d bytes, want <= 16", size)
+	if size := reflect.TypeOf(entry{}).Size(); size > 12 {
+		t.Errorf("entry is %d bytes, want <= 12", size)
 	}
 }
 
@@ -630,15 +630,39 @@ func TestObjectRecordCompatibility(t *testing.T) {
 }
 
 func TestPackAccessRoundsUpAndClamps(t *testing.T) {
-	ns := int64(accessEpoch+100)*1e9 + 1
-	if got := (entry{access: packAccess(ns)}).lastAccess(); got < ns || got-ns >= 1e9 {
-		t.Errorf("packAccess(%d) unpacks to %d, want within a second at or after", ns, got)
+	minute := int64(time.Minute)
+	exact := int64(accessEpoch)*1e9 + 100*minute
+	for ns, want := range map[int64]int64{exact: exact, exact + 1: exact + minute, exact + minute - 1: exact + minute} {
+		if got := (entry{bits: packAccess(ns) << accessShift}).lastAccess(); got != want {
+			t.Errorf("packAccess(%d) unpacks to %d, want %d", ns, got, want)
+		}
 	}
 	if got := packAccess(0); got != 0 {
 		t.Errorf("packAccess(0) = %d, want 0", got)
 	}
-	if got := packAccess(math.MaxInt64); got != math.MaxUint32 {
-		t.Errorf("packAccess(max) = %d, want %d", got, uint32(math.MaxUint32))
+	if got := packAccess(math.MaxInt64); got != maxAccess {
+		t.Errorf("packAccess(max) = %d, want %d", got, maxAccess)
+	}
+}
+
+func TestEntryFieldsDoNotOverlap(t *testing.T) {
+	e := entry{bits: entryDirty | entryVerified}
+	e.setAccess(maxAccess)
+	e.setSeen(maxSeen)
+	if e.bits != math.MaxUint32 {
+		t.Fatalf("all fields full: bits = %#x", e.bits)
+	}
+	e.setSeen(5)
+	if e.seen() != 5 || e.bits>>accessShift != maxAccess || !e.dirty() || !e.verified() {
+		t.Errorf("setSeen disturbed another field: %#x", e.bits)
+	}
+	e.setAccess(7)
+	if e.seen() != 5 || e.bits>>accessShift != 7 || !e.dirty() || !e.verified() {
+		t.Errorf("setAccess disturbed another field: %#x", e.bits)
+	}
+	e.bits &^= entryDirty
+	if e.seen() != 5 || e.bits>>accessShift != 7 || e.dirty() || !e.verified() {
+		t.Errorf("clearing dirty disturbed another field: %#x", e.bits)
 	}
 }
 

@@ -72,9 +72,9 @@ func (e *env) has(k store.Key) bool { _, err := e.st.Stat(k); return err == nil 
 func TestExpiresChunksNotAccessedForMaxAge(t *testing.T) {
 	e := newEnv(t)
 	_, old := e.put(t, "/old", 2, 0)
-	e.now = e.now.Add(200 * time.Second)
+	e.now = e.now.Add(200 * time.Minute)
 	_, fresh := e.put(t, "/fresh", 1, 0)
-	ev := e.evictor(Config{MaxAge: 150 * time.Second})
+	ev := e.evictor(Config{MaxAge: 150 * time.Minute})
 	res := ev.Sweep()
 	if res.Expired != 2 || e.has(old[0]) || e.has(old[1]) || !e.has(fresh[0]) {
 		t.Fatalf("res = %+v; old %v %v fresh %v", res, e.has(old[0]), e.has(old[1]), e.has(fresh[0]))
@@ -84,14 +84,14 @@ func TestExpiresChunksNotAccessedForMaxAge(t *testing.T) {
 func TestAccessKeepsChunkAlive(t *testing.T) {
 	e := newEnv(t)
 	_, keys := e.put(t, "/a", 1, 0)
-	e.now = e.now.Add(120 * time.Second)
+	e.now = e.now.Add(120 * time.Minute)
 	c, err := e.st.Get(keys[0])
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.Close()
-	e.now = e.now.Add(60 * time.Second) // 180 s since the write, 60 since the read
-	ev := e.evictor(Config{MaxAge: 150 * time.Second})
+	e.now = e.now.Add(60 * time.Minute) // 180 min since the write, 60 since the read
+	ev := e.evictor(Config{MaxAge: 150 * time.Minute})
 	if res := ev.Sweep(); res.Expired != 0 || !e.has(keys[0]) {
 		t.Fatalf("recently accessed chunk expired: %+v", res)
 	}
@@ -100,9 +100,9 @@ func TestAccessKeepsChunkAlive(t *testing.T) {
 func TestEvictsLeastRecentlyUsedOverMaxBytes(t *testing.T) {
 	e := newEnv(t)
 	_, a := e.put(t, "/a", 3, 0) // 300 bytes
-	e.now = e.now.Add(time.Second)
+	e.now = e.now.Add(time.Minute)
 	_, b := e.put(t, "/b", 3, 0)
-	e.now = e.now.Add(time.Second)
+	e.now = e.now.Add(time.Minute)
 	c, err := e.st.Get(a[0]) // a[0] becomes the most recently used
 	if err != nil {
 		t.Fatal(err)
@@ -248,9 +248,9 @@ func TestFullExpiryPassRunsPeriodically(t *testing.T) {
 func TestEvictionRetriesWhenVictimIsRead(t *testing.T) {
 	e := newEnv(t)
 	_, a := e.put(t, "/a", 1, 0)
-	e.now = e.now.Add(time.Second)
+	e.now = e.now.Add(time.Minute)
 	_, b := e.put(t, "/b", 1, 0)
-	e.now = e.now.Add(time.Second)
+	e.now = e.now.Add(time.Minute)
 	_, c := e.put(t, "/c", 1, 0)
 	cs := &countingStore{ChunkStore: e.st}
 	cs.after = func() {
@@ -273,19 +273,19 @@ func TestEvictionRetriesWhenVictimIsRead(t *testing.T) {
 	}
 }
 
-// Access times are kept to the second. A read in the same second as the
+// Access times are kept to the minute. A read in the same minute as the
 // victim's last access must still spare it from the pass that picked it.
-func TestEvictionSparesVictimReadInSameSecond(t *testing.T) {
+func TestEvictionSparesVictimReadInSameMinute(t *testing.T) {
 	e := newEnv(t)
 	start := e.now
 	_, a := e.put(t, "/a", 1, 0)
-	e.now = e.now.Add(time.Second)
+	e.now = e.now.Add(time.Minute)
 	_, b := e.put(t, "/b", 1, 0)
 	cs := &countingStore{ChunkStore: e.st}
 	cs.after = func() {
 		if cs.iterations == 1 {
 			e.now = start
-			ch, err := e.st.Get(a[0]) // same second as a's commit
+			ch, err := e.st.Get(a[0]) // same minute as a's commit
 			if err != nil {
 				t.Fatal(err)
 			}

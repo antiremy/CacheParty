@@ -137,12 +137,12 @@ skipped, and invalid ones (ports, paths, spaces) are logged and ignored.
   file store: one file per chunk at `<root>/<h[30:32]>/<h[28:30]>/<h>`, written
   to `tmp/` and atomically renamed. A bbolt `index.db` holds per-chunk size and
   last access, and per-object metadata.
-- The whole index is held in memory (55–85 bytes per chunk, depending on how
-  full the hash tables are, or about 85 MB per TB of 1 MiB chunks) and loaded
+- The whole index is held in memory (40–70 bytes per chunk, depending on how
+  full the hash tables are, or about 67 MB per TB of 1 MiB chunks) and loaded
   at startup with no directory walk; hits never touch bbolt. Index entries
   hold no pointers, so the garbage collector never scans them however large
-  the cache grows. To keep entries at 16 bytes, last access is kept to the
-  second (rounded up) and a chunk is at most 4 GiB. Index writes are
+  the cache grows. To keep entries at 12 bytes, last access is kept to the
+  minute (rounded up) and a chunk is at most 4 GiB. Index writes are
   batched every 10 s and on clean shutdown, so `kill -9` can lose up to one
   interval of updates. That leaves an unindexed file or an old access time,
   never wrong bytes.

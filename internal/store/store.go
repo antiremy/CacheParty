@@ -84,7 +84,7 @@ type Info struct {
 	Size       int64
 	LastAccess int64 // unix nanoseconds
 	// Version changes on every commit and every read, even when LastAccess,
-	// which has whole-second precision, does not.
+	// which has whole-minute precision, does not.
 	Version uint32
 }
 
